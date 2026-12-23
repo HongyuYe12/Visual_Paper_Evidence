@@ -1,23 +1,21 @@
 # Evidence-Grounded Visual AI Paper Assistant
 
-面向 CV、深度估计和视觉 AI 论文的可验证检索与问答系统。它不是通用“上传 PDF 聊天”：回答必须附带论文原文和 PDF 物理页码，证据不足时拒绝作答。
+面向计算机视觉论文的可验证检索与问答系统。系统使用 MinerU 解析 PDF，在保留物理页码映射的基础上完成分块、混合检索、重排与引用生成；证据不足时返回拒答结果。
 
-原有的 MinerU PDF 转 Markdown 与页码映射命令仍然保留；系统服务在这一解析层之上增加文档分块、混合检索、重排、引用问答、反馈和评测。
-
-## 数据流
+## 系统流程
 
 ```text
-PDF 批量上传
-  -> MinerU OCR 与版面解析
-  -> Markdown + PDF 页码映射（自动验收）
-  -> 按章节、段落和页码分块
-  -> PostgreSQL 元数据 + Qdrant 向量增量索引
-  -> BM25 / 向量 / RRF 混合检索
-  -> Cross-Encoder 重排
-  -> 答案 + PDF 页码 + 原文引用 + 置信度 / 拒答
+PDF
+  → MinerU OCR 与版面解析
+  → Markdown 与 PDF 页码映射
+  → 章节/段落分块
+  → PostgreSQL 元数据与 Qdrant 向量索引
+  → BM25 + 向量 + RRF 混合检索
+  → Cross-Encoder 重排
+  → 带原文、页码和置信度的回答
 ```
 
-Redis 保存异步解析队列和检索缓存。API 与 Worker 输出结构化 JSON 日志，包括检索方式、延迟、引用数量和错误。
+Redis 用于异步任务和检索缓存。API 与 Worker 输出结构化日志，记录检索方式、延迟、引用数量和错误信息。
 
 服务启动时会自动创建缺失的数据表，并为已有的 `documents` 表补上证据验收字段；现有 Compose 数据卷可以直接升级。
 
@@ -56,42 +54,29 @@ PaperQA 可参考科学论文证据组织，Kotaemon 可参考引用交互，Hay
 
 这个自动校验确认引用来源和页码的结构完整性，尚不能判断答案中的每项事实是否真的被原文支持。事实支持度需要人工标注的问题集和后续评测；目前的 `confidence` 是检索相关性启发式分数，不能解释为校准后的正确概率。
 
-## Docker Compose 启动
+## 启动
 
-需要 Docker Desktop。第一次构建会安装 MinerU、PyTorch 和模型相关依赖，镜像较大；第一次检索还会下载 embedding 和 reranker 模型。
-Compose 默认只把 API 和界面绑定到本机 `127.0.0.1`，供单人本地使用。
+需要 Docker Desktop。首次构建需要下载 MinerU、PyTorch 和检索模型。Compose 默认将 API 和界面绑定到本机 `127.0.0.1`。
+
+复制环境变量模板并启动服务：
 
 ```powershell
-cd C:\Users\hongy\Desktop\MinerU\mineru-book-tool
 Copy-Item .env.example .env
 docker compose up --build -d
 docker compose ps
 ```
 
-启动后：
+服务地址：
 
-- Web 界面：<http://localhost:8501>
+- Web：<http://localhost:8501>
 - API 文档：<http://localhost:8000/docs>
 - 健康检查：<http://localhost:8000/health>
 
-查看解析进度和错误：
-
-```powershell
-docker compose logs -f worker
-docker compose logs -f api
-```
-
-停止服务但保留论文和索引：
-
-```powershell
-docker compose down
-```
-
-只有明确要删除数据库、论文和索引时才运行 `docker compose down -v`。
+停止服务可运行 `docker compose down`。
 
 ## 问答模型
 
-未配置 LLM 时，系统仍可完成 OCR、混合检索、重排、拒答和页码引用，并返回最相关原文。要生成归纳答案，可在 `.env` 中配置任意 OpenAI-compatible 接口：
+未配置 LLM 时，系统仍可完成解析、检索、重排、拒答和页码引用，并返回相关原文。归纳式回答支持 OpenAI-compatible 接口：
 
 ```dotenv
 EVIDENCE_LLM_BASE_URL=http://host.docker.internal:11434/v1
@@ -99,51 +84,35 @@ EVIDENCE_LLM_API_KEY=
 EVIDENCE_LLM_MODEL=qwen2.5:7b
 ```
 
-生成器只能引用检索结果中的 `[S1]`、`[S2]` 等证据；服务会丢弃不存在的引用。页码来自 MinerU 内容块与 Markdown 的映射，不由 LLM 猜测。
+生成器只能引用检索结果中的证据编号；无效引用会使该次回答拒答。页码来自解析阶段生成的映射，而非语言模型推断。
 
 ## API
 
-| 方法 | 路径 | 作用 |
+| 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/v1/documents` | 批量上传 PDF；相同 SHA-256 不重复入库 |
-| `GET` | `/v1/documents` | 查看论文和解析状态 |
-| `GET` | `/v1/jobs/{job_id}` | 查看异步任务阶段和进度 |
-| `POST` | `/v1/search` | BM25、向量或混合检索，可选重排 |
-| `POST` | `/v1/answer` | 带引用、置信度和拒答结果的问答 |
-| `POST` | `/v1/feedback` | 保存有用/无用反馈和检索轨迹 |
-| `GET` | `/v1/audits/{audit_id}` | 查看一次回答的证据校验和检索审计 |
+| `POST` | `/v1/documents` | 批量上传 PDF，并按 SHA-256 去重 |
+| `GET` | `/v1/documents` | 查询文档及解析状态 |
+| `GET` | `/v1/jobs/{job_id}` | 查询异步任务进度 |
+| `POST` | `/v1/search` | 执行 BM25、向量或混合检索 |
+| `POST` | `/v1/answer` | 返回带引用、置信度和拒答状态的回答 |
+| `POST` | `/v1/feedback` | 保存反馈和检索轨迹 |
+| `GET` | `/v1/audits/{audit_id}` | 查询回答的检索与引用校验记录 |
 
-示例：
+检索和问答的每条引用包含 PDF 起止页、Markdown 行范围、分块类型和原文片段。`retrieval_trace` 记录候选数、缓存命中、分数和分块编号。
 
-```powershell
-$body = @{
-  query = "What does the scale-invariant loss improve?"
-  mode = "hybrid"
-  rerank = $true
-  limit = 8
-  document_ids = @()
-} | ConvertTo-Json
+## 评测
 
-Invoke-RestMethod http://localhost:8000/v1/answer `
-  -Method Post -ContentType "application/json" -Body $body
-```
-
-返回的每条引用包含 `document_id`、PDF 起止页、`markdown_line_from`、`markdown_line_to`、分块类型和原文片段。`retrieval_trace` 会记录 BM25 候选数、向量候选数、融合候选数、是否命中缓存、重排状态和最高分。
-
-## 系统评测
-
-评测集使用 JSONL，每题必须人工标注：类别、是否可回答、论文标题和正确 PDF 页码。模板见 `eval/questions.example.jsonl`。正式结果不能使用模板占位符；应从实际收录论文构建 100–200 题，覆盖方法、数据集、实验、消融、跨段落和无答案问题。
+评测集采用 JSONL 格式，字段包括问题类别、可回答性、目标文档与正确页码。示例见 `eval/questions.example.jsonl`。
 
 ```powershell
-.\.venv\Scripts\python.exe -m evidence_ai.evaluation `
-  .\eval\questions.jsonl -o .\eval\results.json
+python -m evidence_ai.evaluation eval/questions.jsonl -o eval/results.json
 ```
 
-命令会对比四种配置并输出 `Recall@5`、`MRR`、引用正确率、拒答准确率和 P95 延迟：仅向量、仅 BM25、混合检索、混合检索加重排。
+评测脚本比较向量检索、BM25、混合检索和混合检索加重排，输出 `Recall@5`、`MRR`、引用正确率、拒答准确率与 P95 延迟。示例文件仅用于展示格式，正式结果需要人工标注的数据集。
 
-## 独立 PDF 转换工具
+## 独立 PDF 转换
 
-不启动整套服务时，仍可只使用原来的本地转换器：
+解析与页码映射工具也可单独运行：
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
@@ -151,24 +120,27 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\run.ps1 -Pdf "D:\papers\paper.pdf" -OutputDir "D:\papers\paper-output"
 ```
 
-搜索、验收和从 MinerU 原始结果重建：
-
 ```powershell
-.\.venv\Scripts\python.exe .\mineru_book.py search .\paper-output "关键词"
-.\.venv\Scripts\python.exe .\mineru_book.py verify .\paper-output
-.\.venv\Scripts\python.exe .\mineru_book.py rebuild .\paper.pdf -o .\paper-output
+python .\mineru_book.py search .\paper-output "关键词"
+python .\mineru_book.py verify .\paper-output
+python .\mineru_book.py rebuild .\paper.pdf -o .\paper-output
 ```
 
-最终输出包含 Markdown、页码映射 JSON/Markdown、图片、MinerU 原始结果和日志。`verify` 要求页码匹配率为 100%、Markdown 图片丢失数为 0。
+`verify` 检查页码映射和 Markdown 图片引用是否完整。
 
-## 本地测试
-
-旧的 `.venv` 只含 MinerU 依赖时，先安装服务依赖：
+## 测试
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-api.txt
+python -m pip install -r requirements-api.txt
 $env:PYTHONPATH=(Get-Location).Path
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
 
-GitHub Actions 会在每次 push 和 pull request 时运行单元测试。
+GitHub Actions 在 push 和 pull request 时执行静态检查与单元测试。
+
+## 已知限制
+
+- OCR 与版面解析质量受扫描清晰度和论文布局影响。
+- PDF 物理页码不同于论文印刷页码，接口返回的是前者。
+- Docker 镜像及本地模型需要较多磁盘空间和内存。
+- 引用约束可以降低无依据回答，但不能替代人工核查原文。
