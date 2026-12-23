@@ -17,6 +17,9 @@ class ChunkDraft:
     text: str
     token_count: int
     content_hash: str
+    markdown_line_from: int
+    markdown_line_to: int
+    block_type: str
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,9 @@ class Paragraph:
     text: str
     page: int
     section: str | None
+    markdown_line_from: int
+    markdown_line_to: int
+    block_type: str
 
 
 def estimate_tokens(text: str) -> int:
@@ -36,16 +42,29 @@ def paragraphs_from_markdown(markdown: str) -> list[Paragraph]:
     page: int | None = None
     section: str | None = None
     buffer: list[str] = []
+    buffer_start: int | None = None
+    buffer_type = "text"
     paragraphs: list[Paragraph] = []
 
     def flush() -> None:
-        nonlocal buffer
+        nonlocal buffer, buffer_start, buffer_type
         text = "\n".join(buffer).strip()
         if text and page is not None:
-            paragraphs.append(Paragraph(text=text, page=page, section=section))
+            paragraphs.append(
+                Paragraph(
+                    text=text,
+                    page=page,
+                    section=section,
+                    markdown_line_from=buffer_start or 1,
+                    markdown_line_to=(buffer_start or 1) + len(buffer) - 1,
+                    block_type=buffer_type,
+                )
+            )
         buffer = []
+        buffer_start = None
+        buffer_type = "text"
 
-    for line in markdown.splitlines():
+    for line_number, line in enumerate(markdown.splitlines(), start=1):
         marker = PAGE_RE.search(line)
         if marker:
             flush()
@@ -56,10 +75,18 @@ def paragraphs_from_markdown(markdown: str) -> list[Paragraph]:
             flush()
             section = heading.group(2).strip()
             buffer.append(line)
+            buffer_start = line_number
+            buffer_type = "heading"
             continue
         if not line.strip():
             flush()
         else:
+            if buffer_start is None:
+                buffer_start = line_number
+            if line.lstrip().startswith("!"):
+                buffer_type = "image"
+            elif "|" in line and buffer_type == "text":
+                buffer_type = "table"
             buffer.append(line)
     flush()
     return paragraphs
@@ -88,6 +115,13 @@ def chunk_markdown(
                 text=text,
                 token_count=estimate_tokens(text),
                 content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                markdown_line_from=min(item.markdown_line_from for item in current),
+                markdown_line_to=max(item.markdown_line_to for item in current),
+                block_type=(
+                    current[0].block_type
+                    if len({item.block_type for item in current}) == 1
+                    else "mixed"
+                ),
             )
         )
         overlap: list[Paragraph] = []

@@ -17,11 +17,13 @@ from sqlalchemy.orm import Session
 from .answering import generate_answer
 from .config import get_settings
 from .database import SessionLocal, create_schema, get_session
+from .evidence import validate_answer_citations
 from .ingest import enqueue
 from .logging_setup import configure_logging
-from .models import Document, Feedback, IngestJob
+from .models import AnswerAudit, Document, Feedback, IngestJob
 from .retrieval import RetrievedChunk, SearchEngine, should_refuse
 from .schemas import (
+    AnswerAuditRead,
     AnswerRequest,
     AnswerResponse,
     Citation,
@@ -59,11 +61,15 @@ def _citation(item: RetrievedChunk) -> Citation:
         chunk_id=uuid.UUID(item.chunk_id),
         document_id=uuid.UUID(item.document_id),
         document=item.document,
+        document_page_count=item.document_page_count,
         section=item.section,
         page_from=item.page_from,
         page_to=item.page_to,
         quote=" ".join(item.text.split())[:800],
         score=round(item.score, 6),
+        markdown_line_from=item.markdown_line_from,
+        markdown_line_to=item.markdown_line_to,
+        block_type=item.block_type,
     )
 
 
@@ -202,6 +208,7 @@ def search(
         mode=request.mode,
         elapsed_ms=elapsed_ms,
         results=[_citation(item) for item in results],
+        retrieval_trace=engine.last_trace,
     )
 
 
@@ -210,7 +217,8 @@ def answer(
     request: AnswerRequest, session: Session = Depends(get_session)
 ) -> AnswerResponse:
     started = time.perf_counter()
-    results, _ = SearchEngine(session).search(
+    engine = SearchEngine(session)
+    results, _ = engine.search(
         request.query,
         request.document_ids,
         mode=request.mode,
@@ -220,15 +228,44 @@ def answer(
     refused, reason, confidence = should_refuse(
         request.query, results, settings.refusal_threshold
     )
+    evidence_check = None
     if refused:
         text = "无法从已收录论文中可靠回答这个问题。"
         citations: list[Citation] = []
     else:
-        generated = generate_answer(
-            request.query, results[: request.max_citations], settings
-        )
-        text = generated.text
-        citations = [_citation(results[index - 1]) for index in generated.cited_indexes]
+        try:
+            generated = generate_answer(
+                request.query, results[: request.max_citations], settings
+            )
+            text = generated.text
+            citations = [
+                _citation(results[index - 1]) for index in generated.cited_indexes
+            ]
+            evidence_check = validate_answer_citations(
+                text, results[: request.max_citations]
+            )
+        except RuntimeError as exc:
+            refused = True
+            reason = f"答案引用校验失败：{exc}"
+            text = "无法生成经过证据校验的答案。"
+            citations = []
+            confidence = 0.0
+    trace = {
+        **engine.last_trace,
+        "confidence": round(confidence, 6),
+        "evidence_accepted": bool(evidence_check and evidence_check.accepted),
+        "evidence_warnings": evidence_check.warnings if evidence_check else [],
+    }
+    audit = AnswerAudit(
+        question=request.query,
+        answer=text,
+        refused=refused,
+        confidence=confidence,
+        retrieval_mode=request.mode,
+        trace=trace,
+    )
+    session.add(audit)
+    session.commit()
     elapsed_ms = (time.perf_counter() - started) * 1000
     logger.info(
         "answer_complete",
@@ -246,6 +283,8 @@ def answer(
         refusal_reason=reason,
         elapsed_ms=elapsed_ms,
         retrieval_mode=request.mode,
+        audit_id=audit.id,
+        retrieval_trace=trace,
     )
 
 
@@ -257,3 +296,13 @@ def create_feedback(
     session.add(feedback)
     session.commit()
     return FeedbackRead(id=feedback.id)
+
+
+@app.get("/v1/audits/{audit_id}", response_model=AnswerAuditRead)
+def get_answer_audit(
+    audit_id: uuid.UUID, session: Session = Depends(get_session)
+) -> AnswerAudit:
+    audit = session.get(AnswerAudit, audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Answer audit not found")
+    return audit

@@ -19,9 +19,47 @@ PDF 批量上传
 
 Redis 保存异步解析队列和检索缓存。API 与 Worker 输出结构化 JSON 日志，包括检索方式、延迟、引用数量和错误。
 
+服务启动时会自动创建缺失的数据表，并为已有的 `documents` 表补上证据验收字段；现有 Compose 数据卷可以直接升级。
+
+## 哪些能力复用，哪些能力自己实现
+
+项目把成熟组件放在基础设施层，把论文证据链放在应用层：
+
+| 层 | 采用的基础 | 项目自己的工作 |
+| --- | --- | --- |
+| 解析 | MinerU OCR 与版面解析 | 内容块到 Markdown、PDF 页码的映射验收 |
+| 存储 | PostgreSQL、Qdrant、Redis | 文档状态、分块元数据、索引版本和回答审计 |
+| 检索 | rank-bm25、Sentence Transformers、BGE Reranker | BM25/向量 RRF 融合、检索轨迹和阈值拒答 |
+| 生成 | OpenAI-compatible LLM | 只能使用检索证据、引用编号校验、页码校验 |
+| 评测 | BEIR/Ragas 的指标思想 | 面向视觉 AI 论文的页码标注集与引用正确率 |
+| 界面 | Streamlit | 论文状态、证据展开、PDF 页码和 Markdown 行定位 |
+
+PaperQA 可参考科学论文证据组织，Kotaemon 可参考引用交互，Haystack 可参考 Pipeline 拆分；它们不是本系统的运行依赖。这样项目的核心仍然是可复核的证据链，而不是把通用聊天框套在 PDF 上。
+
+## 证据链数据
+
+每个分块至少保存以下字段：
+
+```json
+{
+  "section": "Experiments",
+  "block_type": "table",
+  "page_from": 7,
+  "page_to": 8,
+  "markdown_line_from": 142,
+  "markdown_line_to": 158,
+  "content_hash": "..."
+}
+```
+
+回答生成后会检查：引用编号是否存在、证据是否有原文、内容哈希和记录的 Markdown 行是否一致、PDF 页码是否有效、是否超出文档总页数、跨页证据是否被标记。校验失败的回答会自动拒答，并把检索轨迹、置信度和校验结果写入 `answer_audits` 表。`/v1/answer` 返回的 `audit_id` 可用于后续反馈和错误分析。
+
+这个自动校验确认引用来源和页码的结构完整性，尚不能判断答案中的每项事实是否真的被原文支持。事实支持度需要人工标注的问题集和后续评测；目前的 `confidence` 是检索相关性启发式分数，不能解释为校准后的正确概率。
+
 ## Docker Compose 启动
 
 需要 Docker Desktop。第一次构建会安装 MinerU、PyTorch 和模型相关依赖，镜像较大；第一次检索还会下载 embedding 和 reranker 模型。
+Compose 默认只把 API 和界面绑定到本机 `127.0.0.1`，供单人本地使用。
 
 ```powershell
 cd C:\Users\hongy\Desktop\MinerU\mineru-book-tool
@@ -73,6 +111,7 @@ EVIDENCE_LLM_MODEL=qwen2.5:7b
 | `POST` | `/v1/search` | BM25、向量或混合检索，可选重排 |
 | `POST` | `/v1/answer` | 带引用、置信度和拒答结果的问答 |
 | `POST` | `/v1/feedback` | 保存有用/无用反馈和检索轨迹 |
+| `GET` | `/v1/audits/{audit_id}` | 查看一次回答的证据校验和检索审计 |
 
 示例：
 
@@ -88,6 +127,8 @@ $body = @{
 Invoke-RestMethod http://localhost:8000/v1/answer `
   -Method Post -ContentType "application/json" -Body $body
 ```
+
+返回的每条引用包含 `document_id`、PDF 起止页、`markdown_line_from`、`markdown_line_to`、分块类型和原文片段。`retrieval_trace` 会记录 BM25 候选数、向量候选数、融合候选数、是否命中缓存、重排状态和最高分。
 
 ## 系统评测
 

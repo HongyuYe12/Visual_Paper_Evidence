@@ -18,6 +18,7 @@ class DocumentRead(BaseModel):
     status: DocumentStatus
     page_count: int | None
     error: str | None
+    verification_report: dict = Field(default_factory=dict)
     created_at: datetime
 
 
@@ -51,11 +52,15 @@ class Citation(BaseModel):
     chunk_id: uuid.UUID
     document_id: uuid.UUID
     document: str
+    document_page_count: int | None = None
     section: str | None
     page_from: int
     page_to: int
     quote: str
     score: float
+    markdown_line_from: int | None = None
+    markdown_line_to: int | None = None
+    block_type: str = "text"
 
 
 class SearchResponse(BaseModel):
@@ -63,6 +68,7 @@ class SearchResponse(BaseModel):
     mode: str
     elapsed_ms: float
     results: list[Citation]
+    retrieval_trace: dict = Field(default_factory=dict)
 
 
 class AnswerRequest(SearchRequest):
@@ -70,6 +76,7 @@ class AnswerRequest(SearchRequest):
 
 
 class AnswerResponse(BaseModel):
+    audit_id: uuid.UUID | None = None
     question: str
     answer: str
     citations: list[Citation]
@@ -78,6 +85,7 @@ class AnswerResponse(BaseModel):
     refusal_reason: str | None = None
     elapsed_ms: float
     retrieval_mode: str
+    retrieval_trace: dict = Field(default_factory=dict)
 
 
 class FeedbackCreate(BaseModel):
@@ -90,3 +98,16 @@ class FeedbackCreate(BaseModel):
 
 class FeedbackRead(BaseModel):
     id: uuid.UUID
+
+
+class AnswerAuditRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    question: str
+    answer: str
+    refused: bool
+    confidence: float
+    retrieval_mode: str
+    trace: dict
+    created_at: datetime

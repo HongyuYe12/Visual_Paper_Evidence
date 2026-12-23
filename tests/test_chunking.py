@@ -22,6 +22,11 @@ Results are reported on NYU Depth V2.
         self.assertGreaterEqual(len(chunks), 2)
         self.assertEqual(chunks[0].section, "Method")
         self.assertEqual(chunks[0].page_from, 1)
+        self.assertEqual(chunks[0].markdown_line_from, 2)
+        self.assertGreaterEqual(
+            chunks[0].markdown_line_to, chunks[0].markdown_line_from
+        )
+        self.assertIn(chunks[0].block_type, {"heading", "mixed"})
         self.assertTrue(all(chunk.page_from >= 1 for chunk in chunks))
         self.assertEqual(chunks[-1].section, "Experiments")
         self.assertEqual(chunks[-1].page_to, 3)

@@ -48,7 +48,7 @@ services:
       - paper-data:/data
       - model-cache:/root/.cache/huggingface
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,7 +86,7 @@ services:
     environment:
       EVIDENCE_API_URL: http://api:8000
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     depends_on:
       - api
     restart: unless-stopped

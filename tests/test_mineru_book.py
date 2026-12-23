@@ -14,8 +14,28 @@ class MineruBookTests(unittest.TestCase):
         markdown = "# Title\n\nAlpha unique paragraph.\n\nBeta unique paragraph.\n"
         payload = {
             "pages": [
-                {"page_idx": 0, "blocks": [{"type": "text", "content": [{"type": "text", "content": "Alpha unique paragraph."}]}]},
-                {"page_idx": 1, "blocks": [{"type": "text", "content": [{"type": "text", "content": "Beta unique paragraph."}]}]},
+                {
+                    "page_idx": 0,
+                    "blocks": [
+                        {
+                            "type": "text",
+                            "content": [
+                                {"type": "text", "content": "Alpha unique paragraph."}
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "page_idx": 1,
+                    "blocks": [
+                        {
+                            "type": "text",
+                            "content": [
+                                {"type": "text", "content": "Beta unique paragraph."}
+                            ],
+                        }
+                    ],
+                },
             ]
         }
         with tempfile.TemporaryDirectory() as folder:
@@ -30,13 +50,17 @@ class MineruBookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             markdown = root / "book.md"
-            markdown.write_text("<!-- pdf-page: 1 -->\n![](images/missing.jpg)\n", encoding="utf-8")
+            markdown.write_text(
+                "<!-- pdf-page: 1 -->\n![](images/missing.jpg)\n", encoding="utf-8"
+            )
             index = {
                 "markdown": str(markdown),
                 "page_count": 1,
                 "pages": [{"pdf_page": 1, "matched": True}],
             }
-            (root / "book.page-map.json").write_text(json.dumps(index), encoding="utf-8")
+            (root / "book.page-map.json").write_text(
+                json.dumps(index), encoding="utf-8"
+            )
             report = tool.verify_output(root)
         self.assertFalse(report["ok"])
         self.assertEqual(report["broken_images"], ["images/missing.jpg"])
@@ -47,7 +71,9 @@ class MineruBookTests(unittest.TestCase):
             markdown = root / "book.md"
             markdown.write_text("Preface match before any marker.\n", encoding="utf-8")
             index = {"markdown": str(markdown), "pages": []}
-            (root / "book.page-map.json").write_text(json.dumps(index), encoding="utf-8")
+            (root / "book.page-map.json").write_text(
+                json.dumps(index), encoding="utf-8"
+            )
             args = Namespace(output_dir=str(root), query="match", regex=False)
             output = io.StringIO()
             with redirect_stdout(output):

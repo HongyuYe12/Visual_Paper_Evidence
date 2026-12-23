@@ -31,9 +31,15 @@ class RetrievedChunk:
     page_to: int
     text: str
     score: float
+    document_page_count: int | None = None
     bm25_score: float = 0.0
     vector_score: float = 0.0
     rerank_score: float | None = None
+    markdown_line_from: int | None = None
+    markdown_line_to: int | None = None
+    block_type: str = "text"
+    markdown_path: str | None = None
+    content_hash: str | None = None
 
 
 class ModelProvider:
@@ -115,6 +121,7 @@ class SearchEngine:
             self.settings.redis_url, decode_responses=True
         )
         self.models = models or get_models()
+        self.last_trace: dict = {}
 
     def ensure_collection(self, vector_size: int) -> None:
         if not self.qdrant.collection_exists(self.settings.qdrant_collection):
@@ -207,7 +214,9 @@ class SearchEngine:
         if not point_ids:
             return []
         rows = self.session.execute(
-            select(Chunk, Document).join(Document).where(Chunk.id.in_(point_ids))
+            select(Chunk, Document)
+            .join(Document)
+            .where(Chunk.id.in_(point_ids), Document.status == DocumentStatus.ready)
         ).all()
         by_id = {str(chunk.id): (chunk, document) for chunk, document in rows}
         results: list[RetrievedChunk] = []
@@ -233,6 +242,7 @@ class SearchEngine:
             chunk_id=str(chunk.id),
             document_id=str(document.id),
             document=document.title or document.filename,
+            document_page_count=document.page_count,
             section=chunk.section,
             page_from=chunk.page_from,
             page_to=chunk.page_to,
@@ -240,6 +250,11 @@ class SearchEngine:
             score=score,
             bm25_score=bm25_score,
             vector_score=vector_score,
+            markdown_line_from=(chunk.metadata_json or {}).get("markdown_line_from"),
+            markdown_line_to=(chunk.metadata_json or {}).get("markdown_line_to"),
+            block_type=(chunk.metadata_json or {}).get("block_type", "text"),
+            markdown_path=(chunk.metadata_json or {}).get("markdown"),
+            content_hash=chunk.content_hash,
         )
 
     def _cache_key(
@@ -277,6 +292,13 @@ class SearchEngine:
         cached = self.redis.get(cache_key)
         if cached:
             results = [RetrievedChunk(**item) for item in json.loads(cached)]
+            self.last_trace = {
+                "cache_hit": True,
+                "mode": mode,
+                "rerank": rerank,
+                "result_count": len(results),
+                "results": self._trace_results(results),
+            }
             return results, (time.perf_counter() - started) * 1000
 
         candidate_limit = max(limit, self.settings.retrieval_limit)
@@ -320,12 +342,45 @@ class SearchEngine:
                 item.score = sigmoid(raw_score)
             candidates = sorted(shortlist, key=lambda item: item.score, reverse=True)
         results = candidates[:limit]
+        self.last_trace = {
+            "cache_hit": False,
+            "mode": mode,
+            "rerank": rerank,
+            "bm25_candidates": len(bm25),
+            "vector_candidates": len(vector),
+            "fused_candidates": len(candidates),
+            "result_count": len(results),
+            "top_score": round(results[0].score, 6) if results else 0.0,
+            "results": self._trace_results(results),
+        }
         self.redis.setex(
             cache_key,
             600,
             json.dumps([asdict(item) for item in results], ensure_ascii=False),
         )
         return results, (time.perf_counter() - started) * 1000
+
+    @staticmethod
+    def _trace_results(results: list[RetrievedChunk]) -> list[dict]:
+        return [
+            {
+                "chunk_id": item.chunk_id,
+                "document_id": item.document_id,
+                "page_from": item.page_from,
+                "page_to": item.page_to,
+                "markdown_line_from": item.markdown_line_from,
+                "markdown_line_to": item.markdown_line_to,
+                "score": round(item.score, 6),
+                "bm25_score": round(item.bm25_score, 6),
+                "vector_score": round(item.vector_score, 6),
+                "rerank_score": (
+                    round(item.rerank_score, 6)
+                    if item.rerank_score is not None
+                    else None
+                ),
+            }
+            for item in results
+        ]
 
 
 def should_refuse(

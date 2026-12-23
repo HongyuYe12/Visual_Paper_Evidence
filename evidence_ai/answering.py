@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 
 import httpx
 
 from .config import Settings
+from .evidence import validate_answer_citations
 from .retrieval import RetrievedChunk
 
 
@@ -72,16 +72,18 @@ def generate_answer(
             },
         ],
     }
-    with httpx.Client(timeout=settings.llm_timeout_seconds) as client:
-        response = client.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-    raw = response.json()["choices"][0]["message"]["content"]
-    parsed = json.loads(raw)
-    answer = str(parsed["answer"])
-    mentioned = {int(index) for index in re.findall(r"\[S(\d+)]", answer)}
-    cited = sorted(index for index in mentioned if 1 <= index <= len(results))
-    if mentioned != set(cited):
-        raise RuntimeError("The answer model referenced a source that was not supplied")
-    if not cited:
-        raise RuntimeError("The answer model returned no valid source citations")
-    return GeneratedAnswer(text=answer, cited_indexes=cited)
+    try:
+        with httpx.Client(timeout=settings.llm_timeout_seconds) as client:
+            response = client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+        raw = response.json()["choices"][0]["message"]["content"]
+        parsed = json.loads(raw)
+        answer = str(parsed["answer"])
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("Answer model failed or returned invalid JSON") from exc
+    check = validate_answer_citations(answer, results)
+    if not check.accepted:
+        raise RuntimeError(
+            check.reason or "The answer model returned invalid citations"
+        )
+    return GeneratedAnswer(text=answer, cited_indexes=check.cited_indexes)

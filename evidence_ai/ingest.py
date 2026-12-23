@@ -122,7 +122,12 @@ def process_job(job_id: uuid.UUID) -> None:
                     text=draft.text,
                     token_count=draft.token_count,
                     content_hash=draft.content_hash,
-                    metadata_json={"markdown": str(markdown_path)},
+                    metadata_json={
+                        "markdown": str(markdown_path),
+                        "markdown_line_from": draft.markdown_line_from,
+                        "markdown_line_to": draft.markdown_line_to,
+                        "block_type": draft.block_type,
+                    },
                 )
                 for draft in drafts
             ]
@@ -133,6 +138,7 @@ def process_job(job_id: uuid.UUID) -> None:
             )
             document.title = _title(markdown, source_path.stem)
             document.page_count = int(index["page_count"])
+            document.verification_report = report
             document.status = DocumentStatus.ready
             job.status = JobStatus.succeeded
             job.stage = "complete"

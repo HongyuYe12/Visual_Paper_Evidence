@@ -105,6 +105,14 @@ if result:
         )
         with st.expander(f"S{index} · {citation['document']} · PDF 第 {page} 页"):
             st.caption(citation.get("section") or "未识别章节")
+            if citation.get("markdown_line_from"):
+                line_to = (
+                    citation.get("markdown_line_to") or citation["markdown_line_from"]
+                )
+                st.caption(
+                    f"Markdown 行 {citation['markdown_line_from']}–{line_to} · "
+                    f"{citation.get('block_type', 'text')}"
+                )
             st.write(citation["quote"])
     feedback_col, comment_col = st.columns([1, 3])
     with feedback_col:
@@ -122,6 +130,7 @@ if result:
                 "comment": comment or None,
                 "retrieval_trace": {
                     "mode": result["retrieval_mode"],
+                    "audit_id": result.get("audit_id"),
                     "citations": result["citations"],
                 },
             },
