@@ -3,9 +3,9 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "evidence-visual-paper-assistant"
+name = "visual_paper_evidence"
 version = "0.2.0"
-description = "Evidence-grounded retrieval and question answering for visual AI papers"
+description = "Paper search and question answering with traceable PDF page references"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.115,<1",

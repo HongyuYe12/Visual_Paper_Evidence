@@ -50,7 +50,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Evidence-Grounded Visual AI Paper Assistant",
+    title="Visual Paper Evidence",
     version="0.2.0",
     lifespan=lifespan,
 )

@@ -1,6 +1,6 @@
-# Evidence-Grounded Visual AI Paper Assistant
+# Visual Paper Evidence
 
-面向计算机视觉论文的可验证检索与问答系统。系统使用 MinerU 解析 PDF，在保留物理页码映射的基础上完成分块、混合检索、重排与引用生成；证据不足时返回拒答结果。
+用 MinerU 解析计算机视觉论文，保留 PDF 物理页码，再做检索和问答。回答附带原文与页码；检索证据不足时返回拒答。
 
 ## 系统流程
 
@@ -12,16 +12,14 @@ PDF
   → PostgreSQL 元数据与 Qdrant 向量索引
   → BM25 + 向量 + RRF 混合检索
   → Cross-Encoder 重排
-  → 带原文、页码和置信度的回答
+  → 带原文、页码和检索分数的回答
 ```
 
-Redis 用于异步任务和检索缓存。API 与 Worker 输出结构化日志，记录检索方式、延迟、引用数量和错误信息。
+Redis 保存解析任务队列和检索缓存。API 记录检索方式、延迟与引用数量。
 
 服务启动时会自动创建缺失的数据表，并为已有的 `documents` 表补上证据验收字段；现有 Compose 数据卷可以直接升级。
 
-## 哪些能力复用，哪些能力自己实现
-
-项目把成熟组件放在基础设施层，把论文证据链放在应用层：
+## 实现边界
 
 | 层 | 采用的基础 | 项目自己的工作 |
 | --- | --- | --- |
@@ -29,10 +27,10 @@ Redis 用于异步任务和检索缓存。API 与 Worker 输出结构化日志�
 | 存储 | PostgreSQL、Qdrant、Redis | 文档状态、分块元数据、索引版本和回答审计 |
 | 检索 | rank-bm25、Sentence Transformers、BGE Reranker | BM25/向量 RRF 融合、检索轨迹和阈值拒答 |
 | 生成 | OpenAI-compatible LLM | 只能使用检索证据、引用编号校验、页码校验 |
-| 评测 | BEIR/Ragas 的指标思想 | 面向视觉 AI 论文的页码标注集与引用正确率 |
+| 评测 | 常用检索指标 | 按论文和页码计算召回、排序、引用与拒答指标 |
 | 界面 | Streamlit | 论文状态、证据展开、PDF 页码和 Markdown 行定位 |
 
-PaperQA 可参考科学论文证据组织，Kotaemon 可参考引用交互，Haystack 可参考 Pipeline 拆分；它们不是本系统的运行依赖。这样项目的核心仍然是可复核的证据链，而不是把通用聊天框套在 PDF 上。
+PaperQA、Kotaemon 和 Haystack 是设计参考，不是运行依赖。
 
 ## 证据链数据
 
@@ -50,13 +48,13 @@ PaperQA 可参考科学论文证据组织，Kotaemon 可参考引用交互，Hay
 }
 ```
 
-回答生成后会检查：引用编号是否存在、证据是否有原文、内容哈希和记录的 Markdown 行是否一致、PDF 页码是否有效、是否超出文档总页数、跨页证据是否被标记。校验失败的回答会自动拒答，并把检索轨迹、置信度和校验结果写入 `answer_audits` 表。`/v1/answer` 返回的 `audit_id` 可用于后续反馈和错误分析。
+回答生成后检查引用编号、页码范围、内容哈希和记录的 Markdown 行。校验失败时拒答，并将检索分数和校验结果写入 `answer_audits`；`/v1/answer` 返回记录的 `audit_id`。
 
-这个自动校验确认引用来源和页码的结构完整性，尚不能判断答案中的每项事实是否真的被原文支持。事实支持度需要人工标注的问题集和后续评测；目前的 `confidence` 是检索相关性启发式分数，不能解释为校准后的正确概率。
+校验能确认引用指向已索引的原文，不能证明答案的每个事实都受原文支持。接口中的 `confidence` 是检索相关性分数，不是答案正确的概率。
 
 ## 启动
 
-需要 Docker Desktop。首次构建需要下载 MinerU、PyTorch 和检索模型。Compose 默认将 API 和界面绑定到本机 `127.0.0.1`。
+需要运行中的 Docker Desktop。首次构建会下载 MinerU、PyTorch 和检索模型。Compose 将 API 和界面绑定到本机 `127.0.0.1`。
 
 复制环境变量模板并启动服务：
 
@@ -76,7 +74,7 @@ docker compose ps
 
 ## 问答模型
 
-未配置 LLM 时，系统仍可完成解析、检索、重排、拒答和页码引用，并返回相关原文。归纳式回答支持 OpenAI-compatible 接口：
+未配置 LLM 时返回相关原文。需要归纳式回答时，配置 OpenAI-compatible 接口：
 
 ```dotenv
 EVIDENCE_LLM_BASE_URL=http://host.docker.internal:11434/v1
@@ -84,7 +82,7 @@ EVIDENCE_LLM_API_KEY=
 EVIDENCE_LLM_MODEL=qwen2.5:7b
 ```
 
-生成器只能引用检索结果中的证据编号；无效引用会使该次回答拒答。页码来自解析阶段生成的映射，而非语言模型推断。
+无效引用会使该次回答拒答。页码由解析阶段生成的映射提供。
 
 ## API
 
@@ -98,7 +96,7 @@ EVIDENCE_LLM_MODEL=qwen2.5:7b
 | `POST` | `/v1/feedback` | 保存反馈和检索轨迹 |
 | `GET` | `/v1/audits/{audit_id}` | 查询回答的检索与引用校验记录 |
 
-检索和问答的每条引用包含 PDF 起止页、Markdown 行范围、分块类型和原文片段。`retrieval_trace` 记录候选数、缓存命中、分数和分块编号。
+引用包含 PDF 起止页、Markdown 行范围、分块类型和原文片段。`retrieval_trace` 记录候选数、缓存命中和各阶段分数。
 
 ## 评测
 

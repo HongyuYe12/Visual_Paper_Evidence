@@ -7,11 +7,9 @@ import streamlit as st
 
 API_URL = os.getenv("EVIDENCE_API_URL", "http://api:8000").rstrip("/")
 
-st.set_page_config(
-    page_title="Visual AI Paper Assistant", page_icon="📄", layout="wide"
-)
-st.title("Evidence-Grounded Visual AI Paper Assistant")
-st.caption("面向 CV、深度估计和视觉 AI 论文；所有回答均返回 PDF 物理页码和原文证据。")
+st.set_page_config(page_title="Visual Paper Evidence", page_icon="📄", layout="wide")
+st.title("Visual Paper Evidence")
+st.caption("视觉 AI 论文检索与问答；有证据的回答附带 PDF 页码和原文片段。")
 
 
 def request(method: str, path: str, **kwargs):
@@ -93,7 +91,7 @@ if result:
     else:
         st.markdown(result["answer"])
     summary = (
-        f"置信度 {result['confidence']:.2f} · {result['retrieval_mode']} · "
+        f"检索分数 {result['confidence']:.2f} · {result['retrieval_mode']} · "
         f"{result['elapsed_ms']:.0f} ms"
     )
     st.caption(summary)
